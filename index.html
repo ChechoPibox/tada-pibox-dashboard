@@ -824,6 +824,21 @@
             </div>
           </div>
         </div>
+
+        <!-- Bloque Nuevo: Rotación de Flota (Semana, Mes Anterior y Hace 2 Meses) -->
+        <div class="section-panel" id="fleetRotationSection" style="background: var(--bg-card); margin-top: 18px; margin-bottom: 0;">
+          <div class="panel-header" style="flex-wrap: wrap; gap: 10px; justify-content: space-between; align-items: center;">
+            <div>
+              <div class="panel-title" style="font-size: 0.98rem;">🔄 Rotación de Flota</div>
+              <div class="panel-subtitle" id="fleetRotationSubtitle" style="font-size: 0.78rem;">Evolución de pilotos únicos por ID PILOTO · Bajas, nuevas incorporaciones, retención y variación neta</div>
+            </div>
+            <div id="fleetRotationAnomalyBadge" style="display: none;"></div>
+          </div>
+          <div id="fleetRotationAnomalyAlert" style="display: none; margin-bottom: 14px;"></div>
+          <div id="fleetRotationGrid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px;">
+            <!-- Renderizado dinámicamente por renderModulo3FleetRotation() -->
+          </div>
+        </div>
       </section>
 
       <!-- BLOQUE 1.2: TABLA DETALLADA DE COBERTURA Y FALTANTES POR PUNTO (Req 2) -->
@@ -1815,7 +1830,7 @@
   <script src="./js/kpi-dictionary.js?v=20261125_v126"></script>
   <script src="./js/data-quality-auditor.js?v=20261125_v126"></script>
   <script src="./js/productivity-matrix.js?v=20261124_v120"></script>
-  <script src="./js/rules.js?v=20261125_v126"></script>
+  <script src="./js/rules.js?v=20261211_v127"></script>
   <script src="./js/operational-rules-engine.js?v=20261125_v126"></script>
   <script src="./js/operational-ai-analyst.js?v=20261125_v126"></script>
   <script src="./js/storage-db.js?v=20261124_v120"></script>
@@ -1825,7 +1840,7 @@
   <script src="./js/data.js?v=data_20261120"></script>
   <script src="./js/drilldown.js?v=20261125_v125"></script>
   <script src="./js/llamados-service.js?v=20261124_v121"></script>
-  <script src="./js/app.js?v=20261125_v126"></script>
+  <script src="./js/app.js?v=20261211_v127"></script>
 </body>
 </html>
 

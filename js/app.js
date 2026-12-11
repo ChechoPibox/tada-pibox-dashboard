@@ -697,7 +697,7 @@ async function initApp() {
     const meta = await TaDaDB.getMeta('last_sync');
 
     // Detectar caché obsoleto, incompleto o con esquema previo
-    const CACHE_VERSION = '2026-11-25-v126-audit-optimization';
+    const CACHE_VERSION = '2026-12-11-v127-fleet-rotation';
     const cachedVersion = await TaDaDB.getMeta('cache_version');
     const versionMismatch = cachedVersion !== CACHE_VERSION;
     const cachedCities = new Set(cachedMalla.map(r => r.city).filter(Boolean));
@@ -1103,6 +1103,7 @@ function setupEventListeners() {
       e.target.checked = true;
     }
     ChartManager.renderMonthVsPreviousMonthChart('chartMonthVsPreviousMonth', AppState.mallaShifts);
+    if (typeof renderModulo3FleetRotation === 'function') renderModulo3FleetRotation();
   });
 
   document.getElementById('chkFullMonth')?.addEventListener('change', (e) => {
@@ -1115,6 +1116,7 @@ function setupEventListeners() {
       if (chkSame) chkSame.checked = true;
     }
     ChartManager.renderMonthVsPreviousMonthChart('chartMonthVsPreviousMonth', AppState.mallaShifts);
+    if (typeof renderModulo3FleetRotation === 'function') renderModulo3FleetRotation();
   });
 
   // Modal Configuración
@@ -2614,6 +2616,9 @@ function renderModulo3Visuals() {
 
   // Calcular estadísticas de cobertura de tiendas una sola vez para reutilizarlas
   const coverageStoreStats = typeof Modulo3IntelligenceEngine !== 'undefined' ? Modulo3IntelligenceEngine.computeStoreCoverageStats(targetMalla) : [];
+
+  // 2. Renderizar Rotación de Flota (Semana, Mes Anterior y Hace 2 Meses)
+  renderModulo3FleetRotation(selectedWeek, weeks);
 
   // 1. Renderizar Tabla de Cobertura, Faltantes y Reemplazos por Punto (Req 2)
   renderModulo3StoreCoverageTable(targetMalla, coverageStoreStats);
@@ -4610,6 +4615,188 @@ function renderModulo3StoreCoverageTable(targetShifts, precomputedStats = null) 
   const table = tbody.closest('table');
   if (table) restoreTableSort(table);
   if (typeof initDualScrollbars === 'function') setTimeout(initDualScrollbars, 50);
+}
+
+/**
+ * Renderiza el cuadro de Rotación de Flota en Módulo 3:
+ * 1. Semana actual vs. Semana anterior
+ * 2. Mes actual vs. Mes anterior
+ * 3. Mes actual vs. Hace dos meses
+ */
+function renderModulo3FleetRotation(selectedWeekArg = null, weeksArg = null) {
+  const gridEl = document.getElementById('fleetRotationGrid');
+  const badgeEl = document.getElementById('fleetRotationAnomalyBadge');
+  const alertEl = document.getElementById('fleetRotationAnomalyAlert');
+  if (!gridEl || typeof Modulo3IntelligenceEngine === 'undefined' || !AppState.mallaShifts) return;
+
+  const weeks = (weeksArg && weeksArg.length)
+    ? weeksArg
+    : (AppState.availableWeeks.length > 0 ? AppState.availableWeeks : computeAvailableWeeks(AppState.mallaShifts));
+
+  let selectedWeek = selectedWeekArg;
+  if (!selectedWeek && AppState.selectedModulo3Week) {
+    selectedWeek = weeks.find(w => w.weekKey === AppState.selectedModulo3Week) || null;
+  }
+  if (!selectedWeek && weeks.length > 0) {
+    selectedWeek = weeks.find(w => AppState.mallaShifts.some(s => isDateInRangeWithNoonCut(s.date, w.startDate, w.endDate))) || weeks[0];
+  }
+
+  // Respetar filtros globales activos de ciudad, tienda y piloto
+  const city = document.getElementById('filterCity')?.value || '';
+  const store = document.getElementById('filterStore')?.value || '';
+  const pilotQuery = (document.getElementById('filterPilot')?.value || '').trim().toLowerCase();
+
+  const filteredBase = AppState.mallaShifts.filter(s => {
+    if (city && s.city !== city) return false;
+    if (store && s.store !== store) return false;
+    if (pilotQuery) {
+      const matchP = (s.pilot || '').toLowerCase().includes(pilotQuery);
+      const matchId = (s.pilot_id || '').toLowerCase().includes(pilotQuery);
+      if (!matchP && !matchId) return false;
+    }
+    return true;
+  });
+
+  const chkSameDays = document.getElementById('chkSameDays');
+  const chkFullMonth = document.getElementById('chkFullMonth');
+  const modeFullMonth = Boolean(chkFullMonth?.checked && !chkSameDays?.checked);
+
+  const result = Modulo3IntelligenceEngine.computeFleetRotation(filteredBase, selectedWeek, weeks, { modeFullMonth });
+  const { comparisons, anomalies } = result;
+
+  // Renderizar aviso de anomalías en ID PILOTO
+  const hasAnomalies = anomalies.noIdCount > 0 || anomalies.multiNameCount > 0 || anomalies.multiIdCount > 0;
+  if (badgeEl) {
+    if (hasAnomalies) {
+      badgeEl.style.display = 'inline-flex';
+      badgeEl.innerHTML = `<span class="pill" style="background:rgba(245,158,11,0.18); color:#fcd34d; border:1px solid rgba(245,158,11,0.4); font-size:0.74rem; font-weight:700;">⚠️ Anomalías de ID detectadas</span>`;
+    } else {
+      badgeEl.style.display = 'none';
+      badgeEl.innerHTML = '';
+    }
+  }
+
+  if (alertEl) {
+    if (hasAnomalies) {
+      const parts = [];
+      if (anomalies.noIdCount > 0) {
+        parts.push(`<strong>${anomalies.noIdCount}</strong> turnos sin <code>ID PILOTO</code> (se usa nombre como respaldo).`);
+      }
+      if (anomalies.multiNameCount > 0) {
+        const samples = anomalies.multiNameSamples.map(m => `<code>${escapeHtml(m.id)}</code> (${m.names.map(escapeHtml).join(' / ')})`).join(', ');
+        parts.push(`<strong>${anomalies.multiNameCount}</strong> IDs con múltiples variantes de nombre (unificados correctamente por ID): ${samples}.`);
+      }
+      if (anomalies.multiIdCount > 0) {
+        const samples = anomalies.multiIdSamples.map(m => `${escapeHtml(m.name)} (${m.ids.length} IDs)`).join(', ');
+        parts.push(`<strong>${anomalies.multiIdCount}</strong> nombres asociados a múltiples IDs distintos (posibles homónimos o re-registros): ${samples}.`);
+      }
+      alertEl.style.display = 'block';
+      alertEl.innerHTML = `
+        <div style="background:rgba(245,158,11,0.10); border:1px solid rgba(245,158,11,0.35); border-left:3px solid #f59e0b; border-radius:8px; padding:10px 14px; font-size:0.77rem; color:#fde68a; line-height:1.45;">
+          <strong>🔍 Auditoría de Identificadores (${anomalies.totalUniqueIds} IDs únicos):</strong> ${parts.join(' ')}
+        </div>
+      `;
+    } else {
+      alertEl.style.display = 'none';
+      alertEl.innerHTML = '';
+    }
+  }
+
+  const fmtPct = (v) => (v == null ? 'N/D' : `${v > 0 ? '+' : ''}${v}%`);
+  const fmtAbsPct = (v) => (v == null ? 'N/D' : `${v}%`);
+
+  gridEl.innerHTML = comparisons.map(c => {
+    if (!c.hasSufficientData) {
+      return `
+        <div style="background:rgba(15,23,42,0.55); border:1px solid rgba(139,92,246,0.22); border-radius:12px; padding:16px; display:flex; flex-direction:column; gap:10px;">
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
+            <div style="font-size:0.9rem; font-weight:700; color:#f8fafc;">${escapeHtml(c.title)}</div>
+            <span class="pill pill-neutral" style="font-size:0.7rem;">Sin datos suficientes</span>
+          </div>
+          <div style="font-size:0.74rem; color:#94a3b8;">
+            <strong>Actual:</strong> ${escapeHtml(c.currLabel)} (${c.currShiftsCount} turnos) · <strong>Previo:</strong> ${escapeHtml(c.prevLabel)} (${c.prevShiftsCount} turnos)
+          </div>
+          <div style="margin:auto 0; padding:16px 12px; text-align:center; background:rgba(245,158,11,0.08); border:1px dashed rgba(245,158,11,0.35); border-radius:8px; color:#fcd34d; font-size:0.78rem;">
+            ⚠️ No hay registros suficientes en ambos periodos para calcular una rotación confiable.
+          </div>
+        </div>
+      `;
+    }
+
+    const netSign = c.netDelta > 0 ? '+' : '';
+    const netColor = c.netDelta > 0 ? '#34d399' : (c.netDelta < 0 ? '#f87171' : '#cbd5e1');
+    const netBg = c.netDelta > 0 ? 'rgba(16,185,129,0.14)' : (c.netDelta < 0 ? 'rgba(239,68,68,0.14)' : 'rgba(148,163,184,0.12)');
+    const netBorder = c.netDelta > 0 ? 'rgba(16,185,129,0.35)' : (c.netDelta < 0 ? 'rgba(239,68,68,0.35)' : 'rgba(148,163,184,0.25)');
+    const retWidth = c.retentionPct != null ? Math.min(100, Math.max(0, c.retentionPct)) : 0;
+
+    const leftListHtml = c.leftPilots.length > 0
+      ? c.leftPilots.slice(0, 25).map(p => `<div style="display:flex;justify-content:space-between;gap:6px;"><span>${escapeHtml(p.name)}</span><span style="color:#94a3b8;font-family:monospace;">${escapeHtml(p.pilotId)}</span></div>`).join('') + (c.leftPilots.length > 25 ? `<div style="color:#94a3b8;margin-top:4px;">... y ${c.leftPilots.length - 25} más</div>` : '')
+      : '<div style="color:#94a3b8;">Ninguno</div>';
+
+    const joinedListHtml = c.joinedPilots.length > 0
+      ? c.joinedPilots.slice(0, 25).map(p => `<div style="display:flex;justify-content:space-between;gap:6px;"><span>${escapeHtml(p.name)}</span><span style="color:#94a3b8;font-family:monospace;">${escapeHtml(p.pilotId)}</span></div>`).join('') + (c.joinedPilots.length > 25 ? `<div style="color:#94a3b8;margin-top:4px;">... y ${c.joinedPilots.length - 25} más</div>` : '')
+      : '<div style="color:#94a3b8;">Ninguno</div>';
+
+    return `
+      <div style="background:rgba(15,23,42,0.58); border:1px solid rgba(139,92,246,0.24); border-radius:12px; padding:16px; display:flex; flex-direction:column; gap:12px;">
+        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
+          <div>
+            <div style="font-size:0.9rem; font-weight:700; color:#f8fafc;">${escapeHtml(c.title)}</div>
+            <div style="font-size:0.73rem; color:#a78bfa; margin-top:2px;">${escapeHtml(c.currLabel)} vs. ${escapeHtml(c.prevLabel)}</div>
+          </div>
+          <span style="font-size:0.72rem; font-weight:700; padding:3px 8px; border-radius:999px; background:rgba(139,92,246,0.16); color:#ddd6fe; white-space:nowrap;">
+            ${c.prevCount} → ${c.currCount}
+          </span>
+        </div>
+
+        <div style="display:grid; grid-template-columns:repeat(2, 1fr); gap:8px;">
+          <div style="background:rgba(239,68,68,0.10); border:1px solid rgba(239,68,68,0.28); border-radius:8px; padding:9px 10px;">
+            <div style="font-size:0.68rem; text-transform:uppercase; color:#fca5a5; font-weight:700;">🔴 Bajas (Salieron)</div>
+            <div style="font-size:1.25rem; font-weight:800; color:#f87171; margin-top:2px;">-${c.leftCount} <span style="font-size:0.76rem; font-weight:600; color:#fca5a5;">(${fmtAbsPct(c.leftPct)})</span></div>
+          </div>
+
+          <div style="background:rgba(16,185,129,0.10); border:1px solid rgba(16,185,129,0.28); border-radius:8px; padding:9px 10px;">
+            <div style="font-size:0.68rem; text-transform:uppercase; color:#6ee7b7; font-weight:700;">🟢 Incorporaciones</div>
+            <div style="font-size:1.25rem; font-weight:800; color:#34d399; margin-top:2px;">+${c.joinedCount} <span style="font-size:0.76rem; font-weight:600; color:#6ee7b7;">(${fmtAbsPct(c.joinedPct)})</span></div>
+          </div>
+
+          <div style="background:rgba(139,92,246,0.12); border:1px solid rgba(139,92,246,0.32); border-radius:8px; padding:9px 10px;">
+            <div style="font-size:0.68rem; text-transform:uppercase; color:#c4b5fd; font-weight:700;">🟣 Permanecen</div>
+            <div style="font-size:1.25rem; font-weight:800; color:#e9d5ff; margin-top:2px;">${c.retainedCount} <span style="font-size:0.76rem; font-weight:600; color:#c4b5fd;">(${fmtAbsPct(c.retentionPct)})</span></div>
+          </div>
+
+          <div style="background:${netBg}; border:1px solid ${netBorder}; border-radius:8px; padding:9px 10px;">
+            <div style="font-size:0.68rem; text-transform:uppercase; color:#cbd5e1; font-weight:700;">⚡ Variación Neta</div>
+            <div style="font-size:1.25rem; font-weight:800; color:${netColor}; margin-top:2px;">${netSign}${c.netDelta} <span style="font-size:0.76rem; font-weight:600;">(${fmtPct(c.netPct)})</span></div>
+          </div>
+        </div>
+
+        <div>
+          <div style="display:flex; justify-content:space-between; font-size:0.7rem; color:#94a3b8; margin-bottom:4px;">
+            <span>Retención de flota base</span>
+            <span>${fmtAbsPct(c.retentionPct)} (${c.retainedCount}/${c.prevCount})</span>
+          </div>
+          <div style="width:100%; height:6px; background:rgba(239,68,68,0.28); border-radius:999px; overflow:hidden;">
+            <div style="width:${retWidth}%; height:100%; background:linear-gradient(90deg, #8b5cf6, #10b981); border-radius:999px;"></div>
+          </div>
+        </div>
+
+        <details style="font-size:0.74rem; color:#cbd5e1; border-top:1px solid rgba(255,255,255,0.06); padding-top:8px;">
+          <summary style="cursor:pointer; color:#a78bfa; font-weight:600; user-select:none;">👥 Ver detalle de bajas (${c.leftCount}) e ingresos (${c.joinedCount})</summary>
+          <div style="display:grid; grid-template-columns:1fr; gap:8px; margin-top:8px; max-height:160px; overflow-y:auto;">
+            <div>
+              <div style="font-weight:700; color:#fca5a5; margin-bottom:3px;">Bajas (${c.leftCount}):</div>
+              ${leftListHtml}
+            </div>
+            <div>
+              <div style="font-weight:700; color:#6ee7b7; margin-bottom:3px;">Nuevos ingresos (${c.joinedCount}):</div>
+              ${joinedListHtml}
+            </div>
+          </div>
+        </details>
+      </div>
+    `;
+  }).join('');
 }
 
 /**

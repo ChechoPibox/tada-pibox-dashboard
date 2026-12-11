@@ -2333,6 +2333,233 @@ const Modulo3IntelligenceEngine = {
       cityCount: cities.length,
       findings
     };
+  },
+
+  /**
+   * Calcula la Rotación de Flota (bajas, nuevas incorporaciones, retención y variación neta)
+   * identificando pilotos de forma única por ID PILOTO en 3 comparativos:
+   * 1. Semana actual vs. Semana anterior
+   * 2. Mes actual vs. Mes anterior
+   * 3. Mes actual vs. Hace dos meses
+   */
+  computeFleetRotation(allFilteredShifts, selectedWeek, weeks = [], options = {}) {
+    const list = Array.isArray(allFilteredShifts) ? allFilteredShifts : [];
+    const monthNames = ['', 'Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+
+    const isValidStr = (v) => {
+      const s = String(v || '').trim();
+      if (!s) return false;
+      const low = s.toLowerCase();
+      return s !== '—' && s !== '-' && low !== 'null' && low !== 'undefined' && !low.includes('vacante') && low !== 'sin piloto';
+    };
+
+    const extractPilots = (shifts) => {
+      const map = new Map();
+      shifts.forEach(s => {
+        const rawId = isValidStr(s.pilot_id) ? String(s.pilot_id).trim() : null;
+        const rawName = isValidStr(s.pilot || s.pilot_name) ? String(s.pilot || s.pilot_name).trim() : null;
+        if (!rawId && !rawName) return;
+        const key = rawId ? rawId.toLowerCase() : `NAME_${rawName.toLowerCase()}`;
+        if (!map.has(key)) {
+          map.set(key, {
+            key,
+            pilotId: rawId || 'Sin ID',
+            name: rawName || rawId,
+            city: s.city || '—',
+            shiftsCount: 0
+          });
+        }
+        map.get(key).shiftsCount++;
+      });
+      return map;
+    };
+
+    // Auditoría de anomalías de identificación de pilotos en los turnos filtrados
+    const idToNames = new Map();
+    const nameToIds = new Map();
+    let noIdCount = 0;
+
+    list.forEach(s => {
+      const rawId = isValidStr(s.pilot_id) ? String(s.pilot_id).trim() : null;
+      const rawName = isValidStr(s.pilot || s.pilot_name) ? String(s.pilot || s.pilot_name).trim() : null;
+      if (!rawId && rawName) {
+        noIdCount++;
+        return;
+      }
+      if (!rawId) return;
+      const nid = rawId.toLowerCase();
+      if (!idToNames.has(nid)) idToNames.set(nid, new Set());
+      if (rawName) {
+        idToNames.get(nid).add(rawName);
+        const nnm = rawName.toLowerCase();
+        if (!nameToIds.has(nnm)) nameToIds.set(nnm, new Set());
+        nameToIds.get(nnm).add(nid);
+      }
+    });
+
+    const multiNameIds = [];
+    idToNames.forEach((namesSet, id) => {
+      if (namesSet.size > 1) multiNameIds.push({ id, names: Array.from(namesSet) });
+    });
+
+    const multiIdNames = [];
+    nameToIds.forEach((idsSet, name) => {
+      if (idsSet.size > 1) multiIdNames.push({ name, ids: Array.from(idsSet) });
+    });
+
+    const compareRanges = (id, title, currLabel, prevLabel, currRange, prevRange) => {
+      const currShifts = currRange
+        ? list.filter(s => isDateInRangeWithNoonCut(s.date, currRange.startDate, currRange.endDate))
+        : [];
+      const prevShifts = prevRange
+        ? list.filter(s => isDateInRangeWithNoonCut(s.date, prevRange.startDate, prevRange.endDate))
+        : [];
+
+      const hasSufficientData = currShifts.length > 0 && prevShifts.length > 0;
+      const currMap = extractPilots(currShifts);
+      const prevMap = extractPilots(prevShifts);
+
+      const left = [];
+      const retained = [];
+      const joined = [];
+
+      prevMap.forEach((p, k) => {
+        if (currMap.has(k)) retained.push(p);
+        else left.push(p);
+      });
+      currMap.forEach((p, k) => {
+        if (!prevMap.has(k)) joined.push(p);
+      });
+
+      const prevCount = prevMap.size;
+      const currCount = currMap.size;
+      const netDelta = currCount - prevCount;
+
+      const pctOfPrev = (n) => (prevCount > 0 ? +((n / prevCount) * 100).toFixed(1) : null);
+
+      return {
+        id,
+        title,
+        currLabel,
+        prevLabel,
+        currRange,
+        prevRange,
+        hasSufficientData,
+        currShiftsCount: currShifts.length,
+        prevShiftsCount: prevShifts.length,
+        prevCount,
+        currCount,
+        leftCount: left.length,
+        leftPct: pctOfPrev(left.length),
+        joinedCount: joined.length,
+        joinedPct: pctOfPrev(joined.length),
+        retainedCount: retained.length,
+        retentionPct: pctOfPrev(retained.length),
+        netDelta,
+        netPct: pctOfPrev(netDelta),
+        leftPilots: left.sort((a, b) => a.name.localeCompare(b.name)),
+        joinedPilots: joined.sort((a, b) => a.name.localeCompare(b.name))
+      };
+    };
+
+    // 1. Semana actual vs. Semana anterior
+    const currWeek = selectedWeek || (weeks.length > 0 ? weeks[0] : null);
+    let prevWeek = null;
+    if (currWeek && weeks.length > 0) {
+      const idx = weeks.findIndex(w => w.weekKey === currWeek.weekKey);
+      if (idx >= 0 && idx + 1 < weeks.length) {
+        prevWeek = weeks[idx + 1];
+      }
+    }
+    if (!prevWeek && currWeek) {
+      const shiftDays = (iso, delta) => {
+        const d = parseDateToNoon(iso);
+        if (!d) return null;
+        d.setDate(d.getDate() + delta);
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      };
+      const pStart = shiftDays(currWeek.startDate, -7);
+      const pEnd = shiftDays(currWeek.endDate, -7);
+      if (pStart && pEnd) prevWeek = { startDate: pStart, endDate: pEnd, label: `${pStart} al ${pEnd}` };
+    }
+
+    const weekComp = compareRanges(
+      'week',
+      'Semana Actual vs. Semana Anterior',
+      currWeek ? `${currWeek.startDate} al ${currWeek.endDate}` : 'Sin semana',
+      prevWeek ? `${prevWeek.startDate} al ${prevWeek.endDate}` : 'Sin semana previa',
+      currWeek ? { startDate: currWeek.startDate, endDate: currWeek.endDate } : null,
+      prevWeek ? { startDate: prevWeek.startDate, endDate: prevWeek.endDate } : null
+    );
+
+    // 2 y 3. Comparativos Mensuales (Mes actual vs Mes anterior, y Mes actual vs Hace dos meses)
+    let anchorDate = currWeek?.endDate || '';
+    if (!anchorDate && list.length > 0) {
+      list.forEach(s => { if (s.date && s.date > anchorDate) anchorDate = s.date; });
+    }
+
+    const buildMonthRange = (year, month, maxDayLimit, fullMonth) => {
+      const lastDay = new Date(year, month, 0).getDate();
+      const endDay = fullMonth ? lastDay : Math.min(maxDayLimit, lastDay);
+      const ym = `${year}-${String(month).padStart(2, '0')}`;
+      return {
+        startDate: `${ym}-01`,
+        endDate: `${ym}-${String(endDay).padStart(2, '0')}`,
+        label: `${monthNames[month]} ${year} (1–${endDay})`
+      };
+    };
+
+    const offsetMonth = (year, month, delta) => {
+      const totalMonths = (year * 12 + (month - 1)) + delta;
+      const ny = Math.floor(totalMonths / 12);
+      const nm = (totalMonths % 12) + 1;
+      return { year: ny, month: nm };
+    };
+
+    let month1Comp = null;
+    let month2Comp = null;
+
+    if (anchorDate && anchorDate.length >= 10) {
+      const [ay, am, ad] = anchorDate.split('-').map(Number);
+      const modeFullMonth = Boolean(options.modeFullMonth);
+      const currM = buildMonthRange(ay, am, ad, modeFullMonth);
+      const m1 = offsetMonth(ay, am, -1);
+      const m2 = offsetMonth(ay, am, -2);
+      const prev1M = buildMonthRange(m1.year, m1.month, ad, modeFullMonth);
+      const prev2M = buildMonthRange(m2.year, m2.month, ad, modeFullMonth);
+
+      month1Comp = compareRanges(
+        'month_1',
+        'Mes Actual vs. Mes Anterior',
+        currM.label,
+        prev1M.label,
+        currM,
+        prev1M
+      );
+      month2Comp = compareRanges(
+        'month_2',
+        'Mes Actual vs. Hace Dos Meses',
+        currM.label,
+        prev2M.label,
+        currM,
+        prev2M
+      );
+    } else {
+      month1Comp = compareRanges('month_1', 'Mes Actual vs. Mes Anterior', 'Sin datos', 'Sin datos', null, null);
+      month2Comp = compareRanges('month_2', 'Mes Actual vs. Hace Dos Meses', 'Sin datos', 'Sin datos', null, null);
+    }
+
+    return {
+      comparisons: [weekComp, month1Comp, month2Comp],
+      anomalies: {
+        noIdCount,
+        multiNameCount: multiNameIds.length,
+        multiIdCount: multiIdNames.length,
+        multiNameSamples: multiNameIds.slice(0, 5),
+        multiIdSamples: multiIdNames.slice(0, 5),
+        totalUniqueIds: idToNames.size
+      }
+    };
   }
 };
 
