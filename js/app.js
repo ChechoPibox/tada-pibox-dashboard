@@ -697,7 +697,7 @@ async function initApp() {
     const meta = await TaDaDB.getMeta('last_sync');
 
     // Detectar caché obsoleto, incompleto o con esquema previo
-    const CACHE_VERSION = '2026-12-11-v127-fleet-rotation';
+    const CACHE_VERSION = '2026-12-11-v128-fleet-rotation-excel';
     const cachedVersion = await TaDaDB.getMeta('cache_version');
     const versionMismatch = cachedVersion !== CACHE_VERSION;
     const cachedCities = new Set(cachedMalla.map(r => r.city).filter(Boolean));
@@ -1091,6 +1091,10 @@ function setupEventListeners() {
   document.getElementById('modulo3WeekSelect')?.addEventListener('change', (e) => {
     AppState.selectedModulo3Week = e.target.value;
     renderModulo3Visuals();
+  });
+
+  document.getElementById('btnExportFleetRotationExcel')?.addEventListener('click', () => {
+    exportFleetRotationToExcel();
   });
 
   // Listeners de checkboxes de comparación (Gráfica 6 — mutuamente excluyentes)
@@ -4662,6 +4666,7 @@ function renderModulo3FleetRotation(selectedWeekArg = null, weeksArg = null) {
   const modeFullMonth = Boolean(chkFullMonth?.checked && !chkSameDays?.checked);
 
   const result = Modulo3IntelligenceEngine.computeFleetRotation(filteredBase, selectedWeek, weeks, { modeFullMonth });
+  AppState._lastFleetRotationResult = result;
   const { comparisons, anomalies } = result;
 
   // Renderizar aviso de anomalías en ID PILOTO
@@ -4797,6 +4802,134 @@ function renderModulo3FleetRotation(selectedWeekArg = null, weeksArg = null) {
       </div>
     `;
   }).join('');
+}
+
+/**
+ * Exporta a Excel (.xlsx) el detalle de pilotos que dejaron de programarse (bajas)
+ * diferenciados por periodo de comparación, con ID PILOTO, nombre, ciudad, tienda,
+ * última fecha, último estado y columnas de gestión para recuperación de flota.
+ */
+function exportFleetRotationToExcel() {
+  const result = AppState._lastFleetRotationResult;
+  if (!result || !Array.isArray(result.comparisons)) {
+    if (typeof renderModulo3FleetRotation === 'function') renderModulo3FleetRotation();
+  }
+  const finalResult = AppState._lastFleetRotationResult;
+  if (!finalResult || !Array.isArray(finalResult.comparisons)) {
+    alert('No hay datos de Rotación de Flota disponibles para exportar.');
+    return;
+  }
+
+  const comparisons = finalResult.comparisons;
+  const cityFilter = document.getElementById('filterCity')?.value || 'Todas';
+  const storeFilter = document.getElementById('filterStore')?.value || 'Todas';
+  const todayStr = new Date().toISOString().slice(0, 10);
+
+  const mapPilotRow = (comp, p) => ({
+    'Periodo de Comparación': comp.title,
+    'Rango Actual': comp.currLabel,
+    'Rango Previo': comp.prevLabel,
+    'ID PILOTO': p.pilotId || 'Sin ID',
+    'Nombre del Piloto': p.name || '—',
+    'Ciudad': p.city || '—',
+    'Última Tienda': p.lastStore || '—',
+    'Tiendas en Periodo Previo': p.storesList || p.lastStore || '—',
+    'Última Fecha Programada': p.lastDate || '—',
+    'Último Estado': p.lastStatus || '—',
+    'Turnos Periodo Previo': p.shiftsCount || 0,
+    'Turnos Asistidos': p.attendedCount || 0,
+    'Cancelaciones Piloto': p.cancelCount || 0,
+    'Paquetes Entregados': p.packages || 0,
+    'Estado de Contacto': '',
+    'Motivo de Ausencia': '',
+    'Agente Responsable': '',
+    'Observaciones / Seguimiento': ''
+  });
+
+  const consolidatedRows = [];
+  comparisons.forEach(comp => {
+    if (!comp.hasSufficientData || !comp.leftPilots) return;
+    comp.leftPilots.forEach(p => consolidatedRows.push(mapPilotRow(comp, p)));
+  });
+
+  if (consolidatedRows.length === 0) {
+    alert('No se registran pilotos con baja en los periodos comparados con datos suficientes.');
+    return;
+  }
+
+  // Fallback CSV si la librería XLSX no estuviera disponible
+  if (typeof XLSX === 'undefined') {
+    const headers = Object.keys(consolidatedRows[0]);
+    const csvLines = [
+      headers.join(','),
+      ...consolidatedRows.map(r => headers.map(h => `"${String(r[h] ?? '').replace(/"/g, '""')}"`).join(','))
+    ];
+    const blob = new Blob(['\uFEFF' + csvLines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Rotacion_Flota_Bajas_${todayStr}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    return;
+  }
+
+  const wb = XLSX.utils.book_new();
+
+  // Hoja 1: Resumen Ejecutivo por Periodo
+  const summaryRows = comparisons.map(c => ({
+    'Comparativo': c.title,
+    'Periodo Actual': c.currLabel,
+    'Periodo Previo': c.prevLabel,
+    'Ciudad Filtro': cityFilter,
+    'Tienda Filtro': storeFilter,
+    'Datos Suficientes': c.hasSufficientData ? 'Sí' : 'No',
+    'Pilotos Base (Previo)': c.hasSufficientData ? c.prevCount : 'N/D',
+    'Pilotos Actuales': c.hasSufficientData ? c.currCount : 'N/D',
+    'Bajas (Dejaron de Programarse)': c.hasSufficientData ? c.leftCount : 'N/D',
+    '% Bajas': c.hasSufficientData && c.leftPct != null ? `${c.leftPct}%` : 'N/D',
+    'Nuevas Incorporaciones': c.hasSufficientData ? c.joinedCount : 'N/D',
+    '% Incorporaciones': c.hasSufficientData && c.joinedPct != null ? `${c.joinedPct}%` : 'N/D',
+    'Permanecen Activos': c.hasSufficientData ? c.retainedCount : 'N/D',
+    '% Retención': c.hasSufficientData && c.retentionPct != null ? `${c.retentionPct}%` : 'N/D',
+    'Variación Neta': c.hasSufficientData ? c.netDelta : 'N/D',
+    '% Variación Neta': c.hasSufficientData && c.netPct != null ? `${c.netPct}%` : 'N/D'
+  }));
+  const wsSummary = XLSX.utils.json_to_sheet(summaryRows);
+  wsSummary['!cols'] = [
+    { wch: 30 }, { wch: 24 }, { wch: 24 }, { wch: 16 }, { wch: 28 },
+    { wch: 16 }, { wch: 18 }, { wch: 16 }, { wch: 24 }, { wch: 10 },
+    { wch: 20 }, { wch: 14 }, { wch: 18 }, { wch: 12 }, { wch: 14 }, { wch: 14 }
+  ];
+  XLSX.utils.book_append_sheet(wb, wsSummary, 'Resumen Rotación');
+
+  // Hoja 2: Consolidado de todas las bajas
+  const detailCols = [
+    { wch: 28 }, { wch: 22 }, { wch: 22 }, { wch: 26 }, { wch: 32 },
+    { wch: 15 }, { wch: 32 }, { wch: 38 }, { wch: 18 }, { wch: 18 },
+    { wch: 16 }, { wch: 15 }, { wch: 17 }, { wch: 17 },
+    { wch: 20 }, { wch: 24 }, { wch: 20 }, { wch: 30 }
+  ];
+  const wsConsolidado = XLSX.utils.json_to_sheet(consolidatedRows);
+  wsConsolidado['!cols'] = detailCols;
+  XLSX.utils.book_append_sheet(wb, wsConsolidado, 'Consolidado Bajas');
+
+  // Hojas 3-5: Una pestaña por cada comparativo con datos suficientes
+  const sheetNamesMap = {
+    'week': 'Bajas Sem. Anterior',
+    'month_1': 'Bajas Mes Anterior',
+    'month_2': 'Bajas Hace 2 Meses'
+  };
+  comparisons.forEach(comp => {
+    if (!comp.hasSufficientData || !comp.leftPilots || comp.leftPilots.length === 0) return;
+    const rows = comp.leftPilots.map(p => mapPilotRow(comp, p));
+    const ws = XLSX.utils.json_to_sheet(rows);
+    ws['!cols'] = detailCols;
+    XLSX.utils.book_append_sheet(wb, ws, sheetNamesMap[comp.id] || comp.id);
+  });
+
+  const safeCity = cityFilter && cityFilter !== 'Todas' ? `_${cityFilter.replace(/[^a-zA-Z0-9_-]/g, '')}` : '';
+  XLSX.writeFile(wb, `Rotacion_Flota_Bajas${safeCity}_${todayStr}.xlsx`);
 }
 
 /**

@@ -2366,10 +2366,34 @@ const Modulo3IntelligenceEngine = {
             pilotId: rawId || 'Sin ID',
             name: rawName || rawId,
             city: s.city || '—',
-            shiftsCount: 0
+            lastStore: s.store || '—',
+            storesSet: new Set(),
+            lastDate: s.date || '',
+            lastStatus: s.status || '—',
+            shiftsCount: 0,
+            attendedCount: 0,
+            cancelCount: 0,
+            packages: 0
           });
         }
-        map.get(key).shiftsCount++;
+        const entry = map.get(key);
+        entry.shiftsCount++;
+        if (s.attended) entry.attendedCount++;
+        if (s.pilot_cancel || (typeof isOperationalPilotCancel === 'function' && isOperationalPilotCancel(s))) {
+          entry.cancelCount++;
+        }
+        entry.packages += Number(s.packages || 0);
+        if (s.store) entry.storesSet.add(s.store);
+        if (s.date && (!entry.lastDate || s.date >= entry.lastDate)) {
+          entry.lastDate = s.date;
+          entry.lastStatus = s.status || entry.lastStatus;
+          if (s.store) entry.lastStore = s.store;
+          if (s.city) entry.city = s.city;
+        }
+      });
+      map.forEach(entry => {
+        entry.storesList = Array.from(entry.storesSet).join(', ');
+        delete entry.storesSet;
       });
       return map;
     };
