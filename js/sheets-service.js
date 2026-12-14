@@ -289,15 +289,24 @@ const SheetsService = {
     const mallaShifts = [];
     const caliUniqueKeys = new Set();
 
-    // 1. Priorizar registros de Cali desde su pestaña dedicada (GID=62616103)
+    // 1. Priorizar registros EXCLUSIVOS de Cali desde su pestaña dedicada (GID=62616103)
+    // Evita duplicar filas de otras ciudades si fueron pegadas por error en la pestaña de Cali
+    let ignoredNonCaliInCaliTab = 0;
     shiftsCali.forEach((s) => {
       s.city = s.city || 'Cali';
+      if (s.city.toLowerCase() !== 'cali') {
+        ignoredNonCaliInCaliTab++;
+        return;
+      }
       const pKey = (s.pilot_id || s.pilot || '').toLowerCase().trim();
       const stKey = (s.status || '').toLowerCase().trim();
       const key = `cali|${(s.store || '').toLowerCase()}|${s.date}|${s.start}|${pKey}|${stKey}`;
       caliUniqueKeys.add(key);
       mallaShifts.push(s);
     });
+    if (ignoredNonCaliInCaliTab > 0) {
+      console.warn(`[SheetsService] Se ignoraron ${ignoredNonCaliInCaliTab} filas de otras ciudades dentro de la pestaña de Cali (GID=62616103) para evitar duplicidad con Resto (GID=0).`);
+    }
 
     // 2. Incorporar las demás ciudades desde la pestaña Resto de Ciudades (GID=0) sin sobreescribir turnos
     shiftsResto.forEach((s) => {
